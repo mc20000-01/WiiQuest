@@ -11,28 +11,29 @@ data class BoardReading(
 ) {
     val total: Float get() = topLeft + topRight + bottomLeft + bottomRight
 
-    /** -1 (all weight left) .. +1 (all weight right). 0 if no weight on board. */
+    /** -1 (left) .. +1 (right). */
     val balanceX: Float get() {
-        val t = total
-        if (t < 2f) return 0f
-        return (((topRight + bottomRight) - (topLeft + bottomLeft)) / t).coerceIn(-1f, 1f)
+        if (total < 2f) return 0f
+        return (((topRight + bottomRight) - (topLeft + bottomLeft)) / total).coerceIn(-1f, 1f)
     }
 
-    /** -1 (all weight back) .. +1 (all weight forward/toes). 0 if no weight on board. */
+    /** -1 (back/heels) .. +1 (forward/toes). */
     val balanceY: Float get() {
-        val t = total
-        if (t < 2f) return 0f
-        return (((topLeft + topRight) - (bottomLeft + bottomRight)) / t).coerceIn(-1f, 1f)
+        if (total < 2f) return 0f
+        return (((topLeft + topRight) - (bottomLeft + bottomRight)) / total).coerceIn(-1f, 1f)
     }
+
+    fun isValid(): Boolean = seq >= 0 && t.isFinite() &&
+        listOf(topLeft, topRight, bottomLeft, bottomRight).all { it.isFinite() && it >= 0f && it <= 150f }
 
     companion object {
         fun fromJson(json: org.json.JSONObject): BoardReading = BoardReading(
-            seq = json.optLong("seq"),
-            t = json.optDouble("t"),
-            topLeft = json.optDouble("top_left").toFloat(),
-            topRight = json.optDouble("top_right").toFloat(),
-            bottomLeft = json.optDouble("bottom_left").toFloat(),
-            bottomRight = json.optDouble("bottom_right").toFloat(),
+            seq = json.optLong("seq", -1L),
+            t = json.optDouble("t", Double.NaN),
+            topLeft = json.optDouble("top_left", Double.NaN).toFloat(),
+            topRight = json.optDouble("top_right", Double.NaN).toFloat(),
+            bottomLeft = json.optDouble("bottom_left", Double.NaN).toFloat(),
+            bottomRight = json.optDouble("bottom_right", Double.NaN).toFloat(),
         )
     }
 }
@@ -48,8 +49,6 @@ enum class Channel(val label: String) {
     TOTAL_WEIGHT("Total weight"),
 }
 
-/** Reads the value of a channel from a reading, in the channel's natural units
- *  (balance axes are -1..1, weight channels are kilograms). */
 fun Channel.valueFrom(r: BoardReading): Float = when (this) {
     Channel.NONE -> 0f
     Channel.BALANCE_X -> r.balanceX
