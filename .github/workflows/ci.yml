@@ -47,7 +47,18 @@ jobs:
             echo "::error::Android sdkmanager was not found under $ANDROID_HOME/cmdline-tools"
             exit 1
           fi
+
+          # The yes producer can get SIGPIPE after sdkmanager accepts all licenses.
+          # Preserve sdkmanager's status without failing on the producer's SIGPIPE.
+          set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
+          sdkmanager_status="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [[ "$sdkmanager_status" -ne 0 ]]; then
+            echo "::error::sdkmanager license acceptance failed (exit $sdkmanager_status)"
+            exit "$sdkmanager_status"
+          fi
+
           "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-34" \
