@@ -5,56 +5,73 @@ import androidx.lifecycle.MutableLiveData
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.net.SocketException
 import java.net.SocketTimeoutException
 
-/**
- * Listens for JSON board packets from bridge/wbb_bridge.py on [port] and republishes
- * them as LiveData. Also tracks last-packet time so the UI can show whether
- * the bridge is currently connected.
- */
+/** Receives Balance Board JSON packets from the PC bridge. */
 class UdpBoardReceiver(private val port: Int) {
-
     val latestReading = MutableLiveData<BoardReading>()
-    val lastPacketMillis = MutableLiveData<Long>(0L)
+    val lastPacketMillis = MutableLiveData(0L)
 
     @Volatile private var running = false
-    private var socket: DatagramSocket? = null
+    @Volatile private var socket: DatagramSocket? = null
     private var thread: Thread? = null
 
+    @Synchronized
     fun start() {
         if (running) return
         running = true
-        thread = Thread {
+        thread = Thread({
             try {
-                val sock = DatagramSocket(port)
-                sock.soTimeout = 1000
-                socket = sock
-                val buf = ByteArray(512)
-                while (running) {
-                    try {
-                        val packet = DatagramPacket(buf, buf.size)
-                        sock.receive(packet)
-                        val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                        val json = JSONObject(text)
-                        val reading = BoardReading.fromJson(json)
-                        latestReading.postValue(reading)
-                        lastPacketMillis.postValue(System.currentTimeMillis())
-                    } catch (_: SocketTimeoutException) {
-                        // normal — lets us check `running` periodically
-                    } catch (e: Exception) {
-                        Log.w("UdpBoardReceiver", "Bad packet: ${e.message}")
+                DatagramSocket(null).use { sock ->
+                    socket = sock
+                    sock.reuseAddress = false
+                    sock.bind(InetSocketAddress(port))
+                    sock.soTimeout = 1000
+                    val buffer = ByteArray(512)
+                    while (running) {
+                        try {
+                            val packet = DatagramPacket(buffer, buffer.size)
+                            sock.receive(packet)
+                            val json = JSONObject(String(packet.data, packet.offset, packet.length, Charsets.UTF_8))
+                            val reading = BoardReading.fromJson(json)
+                            if (reading.isValid()) {
+                                latestReading.postValue(reading)
+                                lastPacketMillis.postValue(System.currentTimeMillis())
+                            } else {
+                                Log.w(TAG, "Ignoring invalid or incomplete sensor packet")
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            // Periodically re-check the stop flag.
+                        } catch (e: SocketException) {
+                            if (running) throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Ignoring malformed UDP packet: ${e.message}")
+                        }
                     }
                 }
-                sock.close()
             } catch (e: Exception) {
-                Log.e("UdpBoardReceiver", "Receiver failed to bind port $port", e)
+                if (running) Log.e(TAG, "Could not listen on UDP port $port", e)
+            } finally {
+                socket = null
+                running = false
             }
-        }.also { it.isDaemon = true; it.start() }
+        }, "wii-board-udp").apply {
+            isDaemon = true
+            start()
+        }
     }
 
+    @Synchronized
     fun stop() {
         running = false
         socket?.close()
+        thread?.interrupt()
         thread = null
+    }
+
+    companion object {
+        private const val TAG = "UdpBoardReceiver"
     }
 }

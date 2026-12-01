@@ -8,14 +8,33 @@ import androidx.appcompat.app.AppCompatActivity
 import com.wbb.questbridge.databinding.ActivityMainBinding
 
 class MainActivity : AppCompatActivity() {
-
     private lateinit var binding: ActivityMainBinding
     private lateinit var receiver: UdpBoardReceiver
     private lateinit var config: MappingConfig
     private lateinit var publisher: OutputPublisher
-
     private var lastReading: BoardReading? = null
     private val uiHandler = Handler(Looper.getMainLooper())
+    private var publishLoopStarted = false
+
+    private val publishTick = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            val reading = lastReading
+            val connected = System.currentTimeMillis() - (receiver.lastPacketMillis.value ?: 0L) < 1000L
+            binding.connectionStatus.text = if (connected) "Bridge: connected" else "Bridge: waiting..."
+            if (reading != null) {
+                publisher.publish(
+                    config.stickValue(config.stickXSource, reading),
+                    config.stickValue(config.stickYSource, reading),
+                    config.buttonPressed(config.buttonA, reading),
+                    config.buttonPressed(config.buttonB, reading),
+                    config.buttonPressed(config.buttonX, reading),
+                    config.buttonPressed(config.buttonY, reading),
+                )
+            }
+            uiHandler.postDelayed(this, 16L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,7 +47,6 @@ class MainActivity : AppCompatActivity() {
 
         binding.listenPortValue.text = "50123"
         binding.outputPortInput.setText(config.outputPort.toString())
-
         setupChannelSpinner(binding.stickXSpinner, config.stickXSource) { config.stickXSource = it }
         setupChannelSpinner(binding.stickYSpinner, config.stickYSource) { config.stickYSource = it }
         setupChannelSpinner(binding.buttonASpinner, config.buttonA.source) { config.buttonA.source = it }
@@ -37,7 +55,12 @@ class MainActivity : AppCompatActivity() {
         setupChannelSpinner(binding.buttonYSpinner, config.buttonY.source) { config.buttonY.source = it }
 
         binding.saveButton.setOnClickListener {
-            config.outputPort = binding.outputPortInput.text.toString().toIntOrNull() ?: config.outputPort
+            val requestedPort = binding.outputPortInput.text.toString().toIntOrNull()
+            if (requestedPort == null || requestedPort !in 1..65535) {
+                binding.statusText.text = "Output port must be between 1 and 65535."
+                return@setOnClickListener
+            }
+            config.outputPort = requestedPort
             config.save()
             publisher.close()
             publisher = OutputPublisher(config.outputPort)
@@ -48,7 +71,6 @@ class MainActivity : AppCompatActivity() {
             lastReading = reading
             renderReading(reading)
         }
-
         receiver.start()
         startPublishLoop()
     }
@@ -58,54 +80,34 @@ class MainActivity : AppCompatActivity() {
         initial: Channel,
         onSelected: (Channel) -> Unit,
     ) {
-        val labels = Channel.values().map { it.label }
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
-        spinner.setSelection(Channel.values().indexOf(initial))
+        val channels = Channel.values()
+        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, channels.map { it.label })
+        spinner.setSelection(channels.indexOf(initial).coerceAtLeast(0))
         spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: android.widget.AdapterView<*>?, view: android.view.View?, pos: Int, id: Long,
-            ) = onSelected(Channel.values()[pos])
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, pos: Int, id: Long) {
+                channels.getOrNull(pos)?.let(onSelected)
+            }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
         }
     }
 
     private fun renderReading(r: BoardReading) {
-        binding.rawValues.text =
-            "TL %.1f  TR %.1f\nBL %.1f  BR %.1f\nTotal %.1f kg".format(
-                r.topLeft, r.topRight, r.bottomLeft, r.bottomRight, r.total
-            )
-        binding.balanceValues.text =
-            "Lean X %.2f   Lean Y %.2f".format(r.balanceX, r.balanceY)
+        binding.rawValues.text = "TL %.1f  TR %.1f\nBL %.1f  BR %.1f\nTotal %.1f kg".format(
+            r.topLeft, r.topRight, r.bottomLeft, r.bottomRight, r.total
+        )
+        binding.balanceValues.text = "Lean X %.2f   Lean Y %.2f".format(r.balanceX, r.balanceY)
     }
 
-    /** At ~60Hz: apply the current mapping to the latest reading and publish
-     *  it over loopback UDP for consumption by your own Quest app. */
     private fun startPublishLoop() {
-        val intervalMs = 16L
-        val tick = object : Runnable {
-            override fun run() {
-                val r = lastReading
-                val connected = (System.currentTimeMillis() - (receiver.lastPacketMillis.value ?: 0L)) < 1000
-                binding.connectionStatus.text = if (connected) "Bridge: connected" else "Bridge: waiting..."
-
-                if (r != null) {
-                    val sx = config.stickValue(config.stickXSource, r)
-                    val sy = config.stickValue(config.stickYSource, r)
-                    val a = config.buttonPressed(config.buttonA, r)
-                    val b = config.buttonPressed(config.buttonB, r)
-                    val x = config.buttonPressed(config.buttonX, r)
-                    val y = config.buttonPressed(config.buttonY, r)
-                    publisher.publish(sx, sy, a, b, x, y)
-                }
-                uiHandler.postDelayed(this, intervalMs)
-            }
-        }
-        uiHandler.post(tick)
+        if (publishLoopStarted) return
+        publishLoopStarted = true
+        uiHandler.post(publishTick)
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        uiHandler.removeCallbacks(publishTick)
         receiver.stop()
         publisher.close()
+        super.onDestroy()
     }
 }
