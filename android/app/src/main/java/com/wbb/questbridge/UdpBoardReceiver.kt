@@ -44,8 +44,8 @@ class UdpBoardReceiver(private val port: Int) {
                             }
                         } catch (_: SocketTimeoutException) {
                             // Periodically re-check the stop flag.
-                        } catch (_: SocketException) {
-                            if (running) throw
+                        } catch (e: SocketException) {
+                            if (running) throw e
                         } catch (e: Exception) {
                             Log.w(TAG, "Ignoring malformed UDP packet: ${e.message}")
                         }
